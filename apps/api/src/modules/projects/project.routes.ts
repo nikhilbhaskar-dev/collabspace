@@ -1,6 +1,6 @@
-
 import { Router } from "express";
 
+import { validateIdParams } from "../../middleware/params.middleware.js";
 import { requireAuth } from "../auth/auth.middleware.js";
 import { requireWorkspaceRole } from "../workspaces/workspace.middleware.js";
 import { requireProjectRole } from "./project.middleware.js";
@@ -16,6 +16,8 @@ import {
 import * as controller from "./project.controller.js";
 
 const router = Router({ mergeParams: true });
+
+validateIdParams(router, ["projectId", "memberId"]);
 
 router.use(requireAuth);
 
@@ -55,6 +57,14 @@ router.delete(
   requireWorkspaceRole(["OWNER", "ADMIN", "MEMBER"]),
   requireProjectRole(["LEAD"]),
   controller.remove
+);
+
+// People who can be assigned to tasks.
+router.get(
+  "/:projectId/assignees",
+  requireWorkspaceRole(["OWNER", "ADMIN", "MEMBER", "VIEWER"]),
+  requireProjectRole(["LEAD", "MEMBER", "VIEWER"]),
+  controller.assignees
 );
 
 // Project members.

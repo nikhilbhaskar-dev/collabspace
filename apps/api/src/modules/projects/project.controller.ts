@@ -1,4 +1,3 @@
-
 import type { RequestHandler } from "express";
 import * as projectService from "./project.service.js";
 
@@ -23,7 +22,9 @@ export const create: RequestHandler = async (req, res, next) => {
 export const list: RequestHandler = async (req, res, next) => {
   try {
     const projects = await projectService.getWorkspaceProjects(
-      String(req.params.workspaceId)
+      String(req.params.workspaceId),
+      res.locals.authUser.id,
+      res.locals.workspaceRole
     );
 
     res.json({
@@ -44,8 +45,21 @@ export const getOne: RequestHandler = async (req, res, next) => {
 
     res.json({
       success: true,
-      data: { project },
+      data: { project: { ...project, role: res.locals.projectRole } },
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const assignees: RequestHandler = async (req, res, next) => {
+  try {
+    const users = await projectService.getAssignableUsers(
+      String(req.params.workspaceId),
+      String(req.params.projectId)
+    );
+
+    res.json({ success: true, data: { users } });
   } catch (error) {
     next(error);
   }

@@ -1,18 +1,21 @@
-
 import type { RequestHandler } from "express";
+import { env } from "../../config/env.js";
 import {
   registerUser,
   loginUser,
   createSessionForUser,
   revokeSession,
+  updateProfile,
+  changePassword,
 } from "./auth.service.js";
 
-const COOKIE_NAME = "collabspace_session";
+export const COOKIE_NAME = "collabspace_session";
 
 const cookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax" as const,
+  // Browsers reject SameSite=None cookies that are not Secure.
+  secure: env.IS_PRODUCTION || env.COOKIE_SAMESITE === "none",
+  sameSite: env.COOKIE_SAMESITE,
   path: "/",
 };
 
@@ -81,6 +84,30 @@ export const me: RequestHandler = async (_req, res, next) => {
       success: true,
       data: { user: res.locals.authUser },
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateMe: RequestHandler = async (req, res, next) => {
+  try {
+    const user = await updateProfile(res.locals.authUser.id, req.body);
+
+    res.json({ success: true, message: "Profile updated", data: { user } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updatePassword: RequestHandler = async (req, res, next) => {
+  try {
+    await changePassword(
+      res.locals.authUser.id,
+      req.cookies[COOKIE_NAME],
+      req.body
+    );
+
+    res.json({ success: true, message: "Password changed" });
   } catch (error) {
     next(error);
   }

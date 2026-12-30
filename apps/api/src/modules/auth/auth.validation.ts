@@ -1,4 +1,3 @@
-
 import { z } from "zod";
 
 // ==========================================
@@ -39,6 +38,17 @@ export const loginSchema = z.object({
     .string()
     .min(1, "Password is required")
     .max(72, "Password is too long"),
+});
+
+// ==========================================
+// ACCOUNT SETTINGS VALIDATION
+// ==========================================
+
+export const updateProfileSchema = registerSchema.pick({ name: true });
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, "Current password is required").max(72),
+  newPassword: registerSchema.shape.password,
 });
 
 // ==========================================

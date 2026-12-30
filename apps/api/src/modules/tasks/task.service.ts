@@ -1,24 +1,10 @@
-
 import { prisma } from "../../config/prisma.js";
+import { errorCode, httpError } from "../../lib/errors.js";
+import { assignableUserWhere } from "../projects/project.service.js";
 import type {
   CreateTaskInput,
   UpdateTaskInput,
 } from "./task.validation.js";
-
-function httpError(message: string, statusCode: number) {
-  return Object.assign(new Error(message), { statusCode });
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error
-  ) {
-    return String(error.code);
-  }
-  return undefined;
-}
 
 async function ensureProject(workspaceId: string, projectId: string) {
   const project = await prisma.project.findFirst({
@@ -31,49 +17,27 @@ async function ensureProject(workspaceId: string, projectId: string) {
   }
 }
 
-async function ensureWorkspaceAssignees(
+async function ensureAssignees(
   workspaceId: string,
+  projectId: string,
   userIds: string[]
 ) {
   const uniqueIds = [...new Set(userIds)];
 
   if (uniqueIds.length === 0) return uniqueIds;
 
-  const memberships = await prisma.workspaceMember.findMany({
+  const allowed = await prisma.user.count({
     where: {
-      workspaceId,
-      userId: { in: uniqueIds },
+      id: { in: uniqueIds },
+      ...assignableUserWhere(workspaceId, projectId),
     },
-    select: { userId: true },
   });
 
-  if (memberships.length !== uniqueIds.length) {
-    throw httpError(
-      "Every assignee must be a member of this workspace",
-      400
-    );
+  if (allowed !== uniqueIds.length) {
+    throw httpError("Every assignee must have access to this project", 400);
   }
 
   return uniqueIds;
-}
-
-async function recordHistory(
-  tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
-  taskId: string,
-  changedById: string,
-  field: string,
-  oldValue: string | null,
-  newValue: string | null
-) {
-  await tx.taskHistory.create({
-    data: {
-      taskId,
-      changedById,
-      field,
-      oldValue,
-      newValue,
-    },
-  });
 }
 
 export async function createTask(
@@ -84,12 +48,19 @@ export async function createTask(
 ) {
   await ensureProject(workspaceId, projectId);
 
-  const assigneeIds = await ensureWorkspaceAssignees(
+  const assigneeIds = await ensureAssignees(
     workspaceId,
+    projectId,
     input.assigneeIds
   );
 
   return prisma.$transaction(async (tx) => {
+    // Lock the project row so two tasks created at the same moment
+    // cannot be given the same number.
+    await tx.$queryRaw`
+      SELECT id FROM projects WHERE id = ${projectId}::uuid FOR UPDATE
+    `;
+
     const lastTask = await tx.task.findFirst({
       where: { projectId },
       orderBy: { number: "desc" },
@@ -108,6 +79,7 @@ export async function createTask(
         status: input.status ?? "TODO",
         priority: input.priority ?? "MEDIUM",
         dueDate: input.dueDate ?? null,
+        completedAt: input.status === "DONE" ? new Date() : null,
         assignees: {
           create: assigneeIds.map((assigneeId) => ({
             userId: assigneeId,
@@ -235,17 +207,7 @@ export async function getTask(
         },
       },
       labels: { include: { label: true } },
-      history: {
-        include: {
-          changedBy: {
-            select: { id: true, name: true },
-          },
-        },
-        orderBy: { createdAt: "desc" },
-      },
-      comments: {
-        orderBy: { createdAt: "asc" },
-      },
+      createdBy: { select: { id: true, name: true } },
     },
   });
 
@@ -273,22 +235,24 @@ export async function updateTask(
     newValue: string | null;
   }> = [];
 
-  for (const field of ["title", "description", "status", "priority", "dueDate"] as const) {
-    if (input[field] !== undefined && input[field] !== existing[field]) {
-      changes.push({
-        field,
-        oldValue: existing[field] instanceof Date
-          ? existing[field].toISOString()
-          : existing[field] === null
-            ? null
-            : String(existing[field]),
-        newValue: input[field] instanceof Date
-          ? input[field].toISOString()
-          : input[field] === null
-            ? null
-            : String(input[field]),
-      });
-    }
+  // Dates are compared by value: two Date objects are never "===".
+  const toText = (value: string | Date | null) =>
+    value instanceof Date ? value.toISOString() : value;
+
+  for (const field of [
+    "title",
+    "description",
+    "status",
+    "priority",
+    "dueDate",
+  ] as const) {
+    const next = input[field];
+    if (next === undefined) continue;
+
+    const oldValue = toText(existing[field]);
+    const newValue = toText(next);
+
+    if (oldValue !== newValue) changes.push({ field, oldValue, newValue });
   }
 
   return prisma.$transaction(async (tx) => {
@@ -337,16 +301,24 @@ export async function assignUsers(
   workspaceId: string,
   projectId: string,
   taskId: string,
+  changedById: string,
   userIds: string[]
 ) {
   const task = await prisma.task.findFirst({
     where: { id: taskId, projectId, project: { workspaceId } },
-    select: { id: true },
+    select: {
+      id: true,
+      assignees: { select: { user: { select: { name: true } } } },
+    },
   });
 
   if (!task) throw httpError("Task not found", 404);
 
-  const uniqueIds = await ensureWorkspaceAssignees(workspaceId, userIds);
+  const uniqueIds = await ensureAssignees(
+    workspaceId,
+    projectId,
+    userIds
+  );
 
   return prisma.$transaction(async (tx) => {
     await tx.taskAssignee.deleteMany({ where: { taskId } });
@@ -358,7 +330,7 @@ export async function assignUsers(
       });
     }
 
-    return tx.taskAssignee.findMany({
+    const assignees = await tx.taskAssignee.findMany({
       where: { taskId },
       include: {
         user: {
@@ -366,6 +338,20 @@ export async function assignUsers(
         },
       },
     });
+
+    const names = (list: { user: { name: string } }[]) =>
+      list.map(({ user }) => user.name).sort().join(", ") || null;
+
+    const oldValue = names(task.assignees);
+    const newValue = names(assignees);
+
+    if (oldValue !== newValue) {
+      await tx.taskHistory.create({
+        data: { taskId, changedById, field: "assignees", oldValue, newValue },
+      });
+    }
+
+    return assignees;
   });
 }
 

@@ -1,84 +1,85 @@
-
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+
+import { Button, Field, FormError } from "../../components/ui";
 import { useAuth } from "../../context/AuthContext";
+import { usePageTitle } from "../../lib/hooks";
+import PasswordInput from "./PasswordInput";
 
 export default function LoginPage() {
+  usePageTitle("Log in");
   const { login } = useAuth();
-  const navigate = useNavigate();
+  const { state } = useLocation();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
   const [submitting, setSubmitting] = useState(false);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError("");
+    setError(null);
     setSubmitting(true);
 
     try {
+      // GuestRoute redirects as soon as the user is set.
       await login(email, password);
-      navigate("/");
-    } catch (err: any) {
-      setError(err.response?.data?.message ?? "Unable to log in");
-    } finally {
+    } catch (err) {
+      setError(err);
       setSubmitting(false);
     }
   }
 
   return (
-    <div>
-      <h2 className="text-3xl font-semibold">Welcome back</h2>
-      <p className="mt-2 text-slate-400">
-        Log in to continue to your workspace.
-      </p>
+    <>
+      <h1 className="text-3xl font-bold tracking-tight">Welcome back</h1>
+      <p className="mt-2 text-muted">Log in to pick up where you left off.</p>
 
       <form onSubmit={handleSubmit} className="mt-8 space-y-5">
-        <div>
-          <label className="mb-2 block text-sm text-slate-300">Email</label>
-          <input
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@example.com"
-            className="w-full rounded-lg border border-white/10 bg-slate-900 px-4 py-3 outline-none focus:border-indigo-500"
-          />
-        </div>
+        <Field label="Email">
+          {(field) => (
+            <input
+              {...field}
+              type="email"
+              required
+              autoComplete="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              className="control"
+            />
+          )}
+        </Field>
 
-        <div>
-          <label className="mb-2 block text-sm text-slate-300">Password</label>
-          <input
-            type="password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Enter your password"
-            className="w-full rounded-lg border border-white/10 bg-slate-900 px-4 py-3 outline-none focus:border-indigo-500"
-          />
-        </div>
+        <Field label="Password">
+          {(field) => (
+            <PasswordInput
+              {...field}
+              required
+              maxLength={72}
+              autoComplete="current-password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          )}
+        </Field>
 
-        {error && (
-          <p className="rounded-lg bg-red-500/10 p-3 text-sm text-red-400">
-            {error}
-          </p>
-        )}
+        <FormError error={error} />
 
-        <button
-          disabled={submitting}
-          className="w-full rounded-lg bg-indigo-500 py-3 font-medium hover:bg-indigo-400 disabled:opacity-60"
-        >
-          {submitting ? "Logging in..." : "Log in"}
-        </button>
+        <Button type="submit" loading={submitting} className="w-full">
+          Log in
+        </Button>
       </form>
 
-      <p className="mt-6 text-center text-sm text-slate-400">
-        Don't have an account?{" "}
-        <Link to="/register" className="text-indigo-400 hover:text-indigo-300">
-          Create one
+      <p className="mt-6 text-sm text-muted">
+        New to CollabSpace?{" "}
+        <Link
+          to="/register"
+          state={state}
+          className="font-semibold text-brand-ink underline underline-offset-4"
+        >
+          Create an account
         </Link>
       </p>
-    </div>
+    </>
   );
 }

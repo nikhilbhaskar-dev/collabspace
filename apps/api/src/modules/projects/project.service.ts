@@ -1,13 +1,9 @@
-
 import { prisma } from "../../config/prisma.js";
+import { httpError, isUniqueViolation } from "../../lib/errors.js";
 import type {
   CreateProjectInput,
   UpdateProjectInput,
 } from "./project.validation.js";
-
-function httpError(message: string, statusCode: number) {
-  return Object.assign(new Error(message), { statusCode });
-}
 
 function createProjectKey(name: string) {
   return name
@@ -17,12 +13,7 @@ function createProjectKey(name: string) {
 }
 
 function handleUniqueError(error: unknown): never {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === "P2002"
-  ) {
+  if (isUniqueViolation(error)) {
     throw httpError("Project key already exists in this workspace", 409);
   }
 
@@ -48,12 +39,24 @@ export async function createProject(
         },
       });
 
-      await tx.projectMember.create({
-        data: {
+      // Everyone in the workspace joins the project, matching what
+      // happens when someone accepts an invitation later on.
+      const workspaceMembers = await tx.workspaceMember.findMany({
+        where: { workspaceId },
+        select: { userId: true, role: true },
+      });
+
+      await tx.projectMember.createMany({
+        data: workspaceMembers.map((member) => ({
           projectId: project.id,
-          userId,
-          role: "LEAD",
-        },
+          userId: member.userId,
+          role:
+            member.userId === userId
+              ? ("LEAD" as const)
+              : member.role === "VIEWER"
+                ? ("VIEWER" as const)
+                : ("MEMBER" as const),
+        })),
       });
 
       return project;
@@ -63,19 +66,90 @@ export async function createProject(
   }
 }
 
-export async function getWorkspaceProjects(workspaceId: string) {
-  return prisma.project.findMany({
-    where: { workspaceId },
+export async function getWorkspaceProjects(
+  workspaceId: string,
+  userId: string,
+  workspaceRole: string
+) {
+  const managesWorkspace =
+    workspaceRole === "OWNER" || workspaceRole === "ADMIN";
+
+  const projects = await prisma.project.findMany({
+    where: {
+      workspaceId,
+      // Only list projects the user is actually able to open.
+      ...(managesWorkspace ? {} : { members: { some: { userId } } }),
+    },
     include: {
-      _count: {
-        select: {
-          members: true,
-          tasks: true,
-        },
-      },
+      _count: { select: { members: true, tasks: true } },
     },
     orderBy: { createdAt: "desc" },
   });
+
+  const counts = await countTasksByStatus(projects.map(({ id }) => id));
+
+  return projects.map((project) => ({
+    ...project,
+    taskCounts: counts.get(project.id) ?? emptyTaskCounts(),
+  }));
+}
+
+export type TaskCounts = {
+  TODO: number;
+  IN_PROGRESS: number;
+  IN_REVIEW: number;
+  DONE: number;
+};
+
+export function emptyTaskCounts(): TaskCounts {
+  return { TODO: 0, IN_PROGRESS: 0, IN_REVIEW: 0, DONE: 0 };
+}
+
+export async function countTasksByStatus(projectIds: string[]) {
+  const groups = await prisma.task.groupBy({
+    by: ["projectId", "status"],
+    where: { projectId: { in: projectIds } },
+    _count: { _all: true },
+  });
+
+  const counts = new Map<string, TaskCounts>();
+
+  for (const group of groups) {
+    const entry = counts.get(group.projectId) ?? emptyTaskCounts();
+    entry[group.status] = group._count._all;
+    counts.set(group.projectId, entry);
+  }
+
+  return counts;
+}
+
+// People who can open the project, and so can be given its tasks.
+export async function getAssignableUsers(
+  workspaceId: string,
+  projectId: string
+) {
+  return prisma.user.findMany({
+    where: assignableUserWhere(workspaceId, projectId),
+    select: { id: true, name: true, email: true, avatarUrl: true },
+    orderBy: { name: "asc" },
+  });
+}
+
+export function assignableUserWhere(workspaceId: string, projectId: string) {
+  return {
+    workspaceMemberships: { some: { workspaceId } },
+    OR: [
+      { projectMemberships: { some: { projectId } } },
+      {
+        workspaceMemberships: {
+          some: {
+            workspaceId,
+            role: { in: ["OWNER" as const, "ADMIN" as const] },
+          },
+        },
+      },
+    ],
+  };
 }
 
 export async function getProject(
@@ -217,12 +291,7 @@ export async function addProjectMember(
       },
     });
   } catch (error) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      error.code === "P2002"
-    ) {
+    if (isUniqueViolation(error)) {
       throw httpError("User is already a project member", 409);
     }
 
@@ -269,7 +338,21 @@ export async function removeProjectMember(
     throw httpError("Project lead cannot be removed", 403);
   }
 
-  await prisma.projectMember.delete({
-    where: { id: memberId },
+  const workspaceMember = await prisma.workspaceMember.findFirst({
+    where: { userId: member.userId, workspace: { projects: { some: { id: projectId } } } },
+    select: { role: true },
   });
+  const keepsAccess =
+    workspaceMember?.role === "OWNER" || workspaceMember?.role === "ADMIN";
+
+  await prisma.$transaction([
+    prisma.projectMember.delete({ where: { id: memberId } }),
+    // Do not leave tasks assigned to someone who can no longer open them.
+    prisma.taskAssignee.deleteMany({
+      where: {
+        userId: member.userId,
+        task: { projectId: keepsAccess ? { in: [] } : projectId },
+      },
+    }),
+  ]);
 }

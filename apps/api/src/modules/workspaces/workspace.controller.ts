@@ -1,4 +1,3 @@
-
 import type { RequestHandler } from "express";
 import * as workspaceService from "./workspace.service.js";
 
@@ -42,8 +41,33 @@ export const getOne: RequestHandler = async (req, res, next) => {
 
     res.json({
       success: true,
-      data: { workspace },
+      data: { workspace: { ...workspace, role: res.locals.workspaceRole } },
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const leave: RequestHandler = async (req, res, next) => {
+  try {
+    await workspaceService.leaveWorkspace(
+      String(req.params.workspaceId),
+      res.locals.authUser.id
+    );
+
+    res.json({ success: true, message: "You left the workspace" });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const invitations: RequestHandler = async (req, res, next) => {
+  try {
+    const invitations = await workspaceService.listPendingInvitations(
+      String(req.params.workspaceId)
+    );
+
+    res.json({ success: true, data: { invitations } });
   } catch (error) {
     next(error);
   }

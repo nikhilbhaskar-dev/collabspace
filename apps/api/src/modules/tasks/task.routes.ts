@@ -1,6 +1,6 @@
-
 import { Router } from "express";
 
+import { validateIdParams } from "../../middleware/params.middleware.js";
 import { requireAuth } from "../auth/auth.middleware.js";
 import { requireWorkspaceRole } from "../workspaces/workspace.middleware.js";
 import { requireProjectRole } from "../projects/project.middleware.js";
@@ -19,6 +19,8 @@ import * as controller from "./task.controller.js";
 
 const router = Router({ mergeParams: true });
 
+validateIdParams(router, ["taskId", "labelId"]);
+
 router.use(requireAuth);
 router.use(
   requireWorkspaceRole(["OWNER", "ADMIN", "MEMBER", "VIEWER"])
@@ -36,6 +38,34 @@ router.get(
   "/",
   requireProjectRole(["LEAD", "MEMBER", "VIEWER"]),
   controller.list
+);
+
+// Project task labels. Must come before "/:taskId", which would
+// otherwise treat "labels" as a task id.
+router.post(
+  "/labels",
+  requireProjectRole(["LEAD"]),
+  validate(createTaskLabelSchema),
+  controller.createLabel
+);
+
+router.get(
+  "/labels",
+  requireProjectRole(["LEAD", "MEMBER", "VIEWER"]),
+  controller.listLabels
+);
+
+router.patch(
+  "/labels/:labelId",
+  requireProjectRole(["LEAD"]),
+  validate(updateTaskLabelSchema),
+  controller.updateLabel
+);
+
+router.delete(
+  "/labels/:labelId",
+  requireProjectRole(["LEAD"]),
+  controller.deleteLabel
 );
 
 router.get(
@@ -69,33 +99,6 @@ router.get(
   "/:taskId/history",
   requireProjectRole(["LEAD", "MEMBER", "VIEWER"]),
   controller.history
-);
-
-// Project task labels.
-router.post(
-  "/labels",
-  requireProjectRole(["LEAD"]),
-  validate(createTaskLabelSchema),
-  controller.createLabel
-);
-
-router.get(
-  "/labels",
-  requireProjectRole(["LEAD", "MEMBER", "VIEWER"]),
-  controller.listLabels
-);
-
-router.patch(
-  "/labels/:labelId",
-  requireProjectRole(["LEAD"]),
-  validate(updateTaskLabelSchema),
-  controller.updateLabel
-);
-
-router.delete(
-  "/labels/:labelId",
-  requireProjectRole(["LEAD"]),
-  controller.deleteLabel
 );
 
 router.put(

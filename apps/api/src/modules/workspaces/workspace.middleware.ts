@@ -1,12 +1,8 @@
-
 import type { RequestHandler } from "express";
 import { prisma } from "../../config/prisma.js";
+import { httpError } from "../../lib/errors.js";
 
 type WorkspaceRole = "OWNER" | "ADMIN" | "MEMBER" | "VIEWER";
-
-function httpError(message: string, statusCode: number) {
-  return Object.assign(new Error(message), { statusCode });
-}
 
 export function requireWorkspaceRole(
   allowedRoles: WorkspaceRole[]

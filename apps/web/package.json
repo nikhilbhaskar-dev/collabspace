@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@collabspace/shared": "^1.0.0",
+    "@fontsource-variable/plus-jakarta-sans": "^6.0.1",
     "@tanstack/react-query": "^5.109.0",
     "axios": "^1.23.0",
     "lucide-react": "^1.96.0",

@@ -1,866 +1,505 @@
+import { useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeft } from "lucide-react";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useParams } from "react-router-dom";
+import { api, get } from "../api/client";
+import Comments from "../components/Comments";
 import {
-  ArrowLeft,
-  CalendarDays,
-  MessageSquare,
-  History,
-  Save,
-  Users,
-  Tags,
-  Plus,
-} from "lucide-react";
-
-import { api } from "../api/client";
-
-type TaskStatus = "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "DONE";
-type TaskPriority = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
-
-interface Task {
-  id: string;
-  number: number;
-  title: string;
-  description: string | null;
-  status: TaskStatus;
-  priority: TaskPriority;
-  dueDate: string | null;
-  assignees: {
-    user: {
-      id: string;
-      name: string;
-      email: string;
-      avatarUrl?: string | null;
-    };
-  }[];
-  labels: {
-    label: {
-      id: string;
-      name: string;
-      color: string;
-    };
-  }[];
-}
-
-interface WorkspaceMember {
-  id: string;
-  userId: string;
-  role: string;
-  user: {
-    id: string;
-    name: string;
-    email: string;
-    avatarUrl?: string | null;
-  };
-}
-
-interface TaskLabel {
-  id: string;
-  name: string;
-  color: string;
-}
-
-interface Comment {
-  id: string;
-  content: string;
-  createdAt: string;
-  user?: {
-    id: string;
-    name: string;
-  };
-}
-
-interface TaskHistory {
-  id: string;
-  field: string;
-  oldValue: string | null;
-  newValue: string | null;
-  createdAt: string;
-  changedBy?: {
-    id: string;
-    name: string;
-  };
-}
+  Avatar,
+  Button,
+  ConfirmDialog,
+  Field,
+  FormError,
+  LoadError,
+  LoadingBlocks,
+  Panel,
+} from "../components/ui";
+import {
+  describeChange,
+  dueDateKey,
+  dueDateToIso,
+  isOverdue,
+  PRIORITIES,
+  STATUSES,
+  timeAgo,
+} from "../lib/format";
+import { useAction, usePageTitle } from "../lib/hooks";
+import { useAssignablePeople, useProject } from "../lib/project";
+import type { HistoryItem, Label, Person, Task } from "../lib/types";
 
 export default function TaskDetailsPage() {
   const { workspaceId = "", projectId = "", taskId = "" } = useParams();
-  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const projectPath = `/workspaces/${workspaceId}/projects/${projectId}`;
+  const path = `${projectPath}/tasks/${taskId}`;
+  const [deleting, setDeleting] = useState(false);
 
-  const basePath = `/workspaces/${workspaceId}/projects/${projectId}`;
-  const taskPath = `${basePath}/tasks`;
-
-  // Task form state
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [priority, setPriority] = useState<TaskPriority>("MEDIUM");
-  const [status, setStatus] = useState<TaskStatus>("TODO");
-  const [dueDate, setDueDate] = useState("");
-
-  // Assignment and label state
-  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
-  const [selectedLabelIds, setSelectedLabelIds] = useState<string[]>([]);
-
-  // New label form
-  const [newLabelName, setNewLabelName] = useState("");
-  const [newLabelColor, setNewLabelColor] = useState("#6366f1");
-
-  // Comment and feedback state
-  const [comment, setComment] = useState("");
-  const [message, setMessage] = useState("");
-
-  // Fetch task details
+  const project = useProject(projectPath);
   const taskQuery = useQuery({
-    queryKey: ["task", workspaceId, projectId, taskId],
-    queryFn: async () => {
-      const response = await api.get(`${taskPath}/${taskId}`);
-      return response.data.data.task as Task;
-    },
-    enabled: Boolean(workspaceId && projectId && taskId),
+    queryKey: ["task", path],
+    queryFn: async () => (await get<{ task: Task }>(path)).task,
   });
 
-  const task = taskQuery.data;
-
-  // Initialize form when task loads
-  useEffect(() => {
-    if (!task) return;
-
-    setTitle(task.title);
-    setDescription(task.description ?? "");
-    setPriority(task.priority);
-    setStatus(task.status);
-    setDueDate(
-      task.dueDate
-        ? new Date(task.dueDate).toISOString().slice(0, 10)
-        : ""
-    );
-
-    setSelectedUserIds(
-      task.assignees.map((assignee) => assignee.user.id)
-    );
-
-    setSelectedLabelIds(
-      task.labels.map((item) => item.label.id)
-    );
-  }, [task]);
-
-  // Fetch workspace members
-  const membersQuery = useQuery({
-    queryKey: ["workspace-members", workspaceId],
-    queryFn: async () => {
-      const response = await api.get(
-        `/workspaces/${workspaceId}/members`
-      );
-
-      return response.data.data.members as WorkspaceMember[];
-    },
-    enabled: Boolean(workspaceId),
+  const remove = useAction(() => api.delete(path), {
+    success: "Task deleted",
+    inlineError: true,
+    onSuccess: () => navigate(projectPath, { replace: true }),
   });
 
-  // Fetch project labels
-  const labelsQuery = useQuery({
-    queryKey: ["task-labels", workspaceId, projectId],
-    queryFn: async () => {
-      const response = await api.get(`${taskPath}/labels`);
-      return response.data.data.labels as TaskLabel[];
-    },
-    enabled: Boolean(workspaceId && projectId),
-  });
+  usePageTitle(taskQuery.data?.title);
 
-  // Fetch comments
-  const commentsQuery = useQuery({
-    queryKey: ["comments", taskId],
-    queryFn: async () => {
-      const response = await api.get(`${taskPath}/${taskId}/comments`);
-      return response.data.data.comments as Comment[];
-    },
-    enabled: Boolean(taskId),
-  });
-
-  // Fetch task history
-  const historyQuery = useQuery({
-    queryKey: ["task-history", taskId],
-    queryFn: async () => {
-      const response = await api.get(`${taskPath}/${taskId}/history`);
-      return response.data.data.history as TaskHistory[];
-    },
-    enabled: Boolean(taskId),
-  });
-
-  // Update task details
-  const updateTask = useMutation({
-    mutationFn: async () => {
-      const response = await api.patch(`${taskPath}/${taskId}`, {
-        title,
-        description: description.trim() || null,
-        priority,
-        status,
-        dueDate: dueDate
-          ? new Date(`${dueDate}T00:00:00`).toISOString()
-          : null,
-      });
-
-      return response.data.data.task as Task;
-    },
-
-    onSuccess: async () => {
-      setMessage("Task updated successfully.");
-
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: ["task", workspaceId, projectId, taskId],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ["tasks", workspaceId, projectId],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ["task-history", taskId],
-        }),
-      ]);
-    },
-
-    onError: (err: any) => {
-      setMessage(
-        err.response?.data?.message || "Unable to update task."
-      );
-    },
-  });
-
-  // Assign workspace members
-  const assignMembers = useMutation({
-    mutationFn: async () => {
-      if (selectedUserIds.length === 0) {
-        throw new Error(
-          "Select at least one member. The current API does not support clearing all assignees."
-        );
-      }
-
-      const response = await api.put(
-        `${taskPath}/${taskId}/assignees`,
-        { userIds: selectedUserIds }
-      );
-
-      return response.data.data.assignees;
-    },
-
-    onSuccess: async () => {
-      setMessage("Task assignees updated.");
-
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: ["task", workspaceId, projectId, taskId],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ["tasks", workspaceId, projectId],
-        }),
-      ]);
-    },
-
-    onError: (err: any) => {
-      setMessage(
-        err.response?.data?.message ||
-          err.message ||
-          "Unable to update assignees."
-      );
-    },
-  });
-
-  // Create project label
-  const createLabel = useMutation({
-    mutationFn: async () => {
-      const response = await api.post(`${taskPath}/labels`, {
-        name: newLabelName.trim(),
-        color: newLabelColor,
-      });
-
-      return response.data.data.label as TaskLabel;
-    },
-
-    onSuccess: async (label) => {
-      setNewLabelName("");
-
-      await queryClient.invalidateQueries({
-        queryKey: ["task-labels", workspaceId, projectId],
-      });
-
-      // Include the new label in the current selection
-      setSelectedLabelIds((previous) =>
-        previous.includes(label.id) ? previous : [...previous, label.id]
-      );
-
-      setMessage("Label created. Save labels to apply it to this task.");
-    },
-
-    onError: (err: any) => {
-      setMessage(
-        err.response?.data?.message || "Unable to create label."
-      );
-    },
-  });
-
-  // Assign labels to task
-  const assignLabels = useMutation({
-    mutationFn: async () => {
-      if (selectedLabelIds.length === 0) {
-        throw new Error(
-          "Select at least one label. The current API does not support clearing all labels."
-        );
-      }
-
-      const response = await api.put(
-        `${taskPath}/${taskId}/labels`,
-        { labelIds: selectedLabelIds }
-      );
-
-      return response.data.data.assignments;
-    },
-
-    onSuccess: async () => {
-      setMessage("Task labels updated.");
-
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: ["task", workspaceId, projectId, taskId],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ["tasks", workspaceId, projectId],
-        }),
-      ]);
-    },
-
-    onError: (err: any) => {
-      setMessage(
-        err.response?.data?.message ||
-          err.message ||
-          "Unable to update labels."
-      );
-    },
-  });
-
-  // Create comment
-  const createComment = useMutation({
-    mutationFn: async () => {
-      const response = await api.post(
-        `${taskPath}/${taskId}/comments`,
-        { content: comment.trim() }
-      );
-
-      return response.data.data.comment as Comment;
-    },
-
-    onSuccess: async () => {
-      setComment("");
-      setMessage("Comment added.");
-
-      await queryClient.invalidateQueries({
-        queryKey: ["comments", taskId],
-      });
-    },
-
-    onError: (err: any) => {
-      setMessage(
-        err.response?.data?.message || "Unable to add comment."
-      );
-    },
-  });
-
-  function toggleUser(userId: string) {
-    setSelectedUserIds((previous) =>
-      previous.includes(userId)
-        ? previous.filter((id) => id !== userId)
-        : [...previous, userId]
-    );
+  const failed = taskQuery.isError ? taskQuery : project.isError ? project : null;
+  if (failed) {
+    return <LoadError error={failed.error} onRetry={() => void failed.refetch()} />;
   }
-
-  function toggleLabel(labelId: string) {
-    setSelectedLabelIds((previous) =>
-      previous.includes(labelId)
-        ? previous.filter((id) => id !== labelId)
-        : [...previous, labelId]
-    );
-  }
-
-  function handleUpdate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setMessage("");
-    updateTask.mutate();
-  }
-
-  function handleComment(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
-    if (!comment.trim()) return;
-
-    setMessage("");
-    createComment.mutate();
-  }
-
-  function handleCreateLabel(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
-    if (!newLabelName.trim()) return;
-
-    setMessage("");
-    createLabel.mutate();
-  }
-
-  if (taskQuery.isLoading) {
-    return <p className="text-slate-400">Loading task...</p>;
-  }
-
-  if (taskQuery.isError || !task) {
+  if (!taskQuery.data || !project.data) {
     return (
-      <div className="rounded-xl border border-red-500/20 bg-red-500/5 p-6">
-        <p className="text-red-400">Unable to load this task.</p>
-
-        <Link
-          to={basePath}
-          className="mt-3 inline-block text-indigo-300"
-        >
-          Back to board
-        </Link>
+      <div className="mx-auto max-w-6xl space-y-5">
+        <LoadingBlocks count={2} className="h-56" />
       </div>
     );
+  }
+
+  const task = taskQuery.data;
+  const canEdit = project.data.role !== "VIEWER";
+  const isLead = project.data.role === "LEAD";
+
+  return (
+    <div className="mx-auto max-w-6xl">
+      <div className="mb-3 flex items-center justify-between gap-4">
+        <Link
+          to={projectPath}
+          className="inline-flex min-h-11 min-w-0 items-center gap-2 text-sm font-semibold text-muted hover:text-ink"
+        >
+          <ArrowLeft size={16} aria-hidden className="shrink-0" />
+          <span className="truncate">{project.data.name}</span>
+        </Link>
+        {isLead && (
+          <Button variant="ghost" onClick={() => setDeleting(true)}>
+            Delete task
+          </Button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        <div className="min-w-0 space-y-5">
+          <Panel>
+            <p className="mb-2 text-sm font-medium text-muted">
+              {project.data.key}-{task.number}
+              {task.createdBy && ` · created by ${task.createdBy.name}`}
+            </p>
+            {canEdit ? (
+              // Keyed by task only: background refreshes must never
+              // overwrite what the user is typing.
+              <TextForm key={task.id} task={task} path={path} />
+            ) : (
+              <>
+                <h1 className="text-2xl font-bold break-words">{task.title}</h1>
+                <p className="mt-3 leading-7 break-words whitespace-pre-wrap">
+                  {task.description || "No description."}
+                </p>
+              </>
+            )}
+          </Panel>
+          <Comments taskPath={path} canComment={canEdit} />
+        </div>
+
+        <div className="min-w-0 space-y-5">
+          <Properties task={task} path={path} canEdit={canEdit} />
+          <People task={task} path={path} projectPath={projectPath} canEdit={canEdit} />
+          <Labels
+            task={task}
+            path={path}
+            projectPath={projectPath}
+            canEdit={canEdit}
+            canCreate={isLead}
+          />
+          <History path={path} />
+        </div>
+      </div>
+
+      {deleting && (
+        <ConfirmDialog
+          title="Delete this task?"
+          description="Its comments and history are deleted too. This can't be undone."
+          action="Delete task"
+          loading={remove.isPending}
+          error={remove.error}
+          onConfirm={() => remove.mutate()}
+          onClose={() => setDeleting(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function TextForm({ task, path }: { task: Task; path: string }) {
+  const [title, setTitle] = useState(task.title);
+  const [description, setDescription] = useState(task.description ?? "");
+
+  const save = useAction(
+    () => api.patch(path, { title, description: description.trim() || null }),
+    { success: "Task saved", inlineError: true }
+  );
+
+  const dirty =
+    title.trim() !== task.title ||
+    description.trim() !== (task.description ?? "").trim();
+
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    save.mutate();
   }
 
   return (
-    <div className="mx-auto max-w-5xl">
-      <Link
-        to={basePath}
-        className="inline-flex items-center gap-2 text-sm text-slate-400 hover:text-white"
-      >
-        <ArrowLeft size={16} />
-        Back to task board
-      </Link>
-
-      <div className="mt-6">
-        <p className="text-sm text-indigo-400">
-          Task #{task.number}
-        </p>
-
-        <h1 className="mt-2 text-3xl font-semibold">
-          Task details
-        </h1>
-      </div>
-
-      {message && (
-        <p className="mt-5 rounded-lg border border-indigo-500/20 bg-indigo-500/5 p-3 text-sm text-indigo-300">
-          {message}
-        </p>
-      )}
-
-      <div className="mt-8 grid gap-6 lg:grid-cols-[1fr_320px]">
-        <div className="space-y-6">
-          {/* Task information */}
-          <form
-            onSubmit={handleUpdate}
-            className="space-y-5 rounded-xl border border-white/10 bg-slate-900 p-6"
+    <form onSubmit={handleSubmit} className="space-y-4">
+      <h1 className="sr-only">{task.title}</h1>
+      <Field label="Title">
+        {(field) => (
+          <input
+            {...field}
+            required
+            minLength={2}
+            maxLength={200}
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            className="control font-semibold"
+          />
+        )}
+      </Field>
+      <Field label="Description">
+        {(field) => (
+          <textarea
+            {...field}
+            rows={6}
+            maxLength={5000}
+            placeholder="Add details, links or acceptance criteria"
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            className="control leading-6"
+          />
+        )}
+      </Field>
+      <FormError error={save.error} />
+      <div className="flex gap-2">
+        <Button type="submit" disabled={!dirty} loading={save.isPending}>
+          Save changes
+        </Button>
+        {dirty && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setTitle(task.title);
+              setDescription(task.description ?? "");
+            }}
           >
-            <h2 className="text-lg font-semibold">
-              Task information
-            </h2>
-
-            <div>
-              <label className="mb-2 block text-sm text-slate-300">
-                Title
-              </label>
-              <input
-                required
-                minLength={2}
-                maxLength={200}
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-slate-950 px-4 py-3 outline-none focus:border-indigo-500"
-              />
-            </div>
-
-            <div>
-              <label className="mb-2 block text-sm text-slate-300">
-                Description
-              </label>
-              <textarea
-                rows={5}
-                maxLength={5000}
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                className="w-full resize-none rounded-lg border border-white/10 bg-slate-950 px-4 py-3 outline-none focus:border-indigo-500"
-              />
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label className="mb-2 block text-sm text-slate-300">
-                  Status
-                </label>
-                <select
-                  value={status}
-                  onChange={(event) =>
-                    setStatus(event.target.value as TaskStatus)
-                  }
-                  className="w-full rounded-lg border border-white/10 bg-slate-950 px-4 py-3 outline-none focus:border-indigo-500"
-                >
-                  <option value="TODO">To do</option>
-                  <option value="IN_PROGRESS">In progress</option>
-                  <option value="IN_REVIEW">In review</option>
-                  <option value="DONE">Done</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-2 block text-sm text-slate-300">
-                  Priority
-                </label>
-                <select
-                  value={priority}
-                  onChange={(event) =>
-                    setPriority(event.target.value as TaskPriority)
-                  }
-                  className="w-full rounded-lg border border-white/10 bg-slate-950 px-4 py-3 outline-none focus:border-indigo-500"
-                >
-                  <option value="LOW">Low</option>
-                  <option value="MEDIUM">Medium</option>
-                  <option value="HIGH">High</option>
-                  <option value="URGENT">Urgent</option>
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-2 flex items-center gap-2 text-sm text-slate-300">
-                <CalendarDays size={15} />
-                Due date
-              </label>
-              <input
-                type="date"
-                value={dueDate}
-                onChange={(event) => setDueDate(event.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-slate-950 px-4 py-3 text-slate-300 outline-none focus:border-indigo-500 sm:max-w-xs"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={updateTask.isPending}
-              className="flex items-center gap-2 rounded-lg bg-indigo-500 px-5 py-2.5 text-sm font-medium hover:bg-indigo-400 disabled:opacity-60"
-            >
-              <Save size={16} />
-              {updateTask.isPending ? "Saving..." : "Save changes"}
-            </button>
-          </form>
-
-          {/* Assign workspace members */}
-          <section className="rounded-xl border border-white/10 bg-slate-900 p-6">
-            <h2 className="flex items-center gap-2 text-lg font-semibold">
-              <Users size={18} />
-              Assign members
-            </h2>
-
-            <p className="mt-2 text-sm text-slate-400">
-              Select workspace members who should work on this task.
-            </p>
-
-            {membersQuery.isLoading && (
-              <p className="mt-4 text-sm text-slate-400">
-                Loading members...
-              </p>
-            )}
-
-            {membersQuery.isError && (
-              <p className="mt-4 text-sm text-red-400">
-                Unable to load workspace members.
-              </p>
-            )}
-
-            <div className="mt-4 space-y-2">
-              {(membersQuery.data ?? []).map((member) => (
-                <label
-                  key={member.user.id}
-                  className="flex cursor-pointer items-center gap-3 rounded-lg border border-white/10 bg-slate-950 p-3 hover:border-indigo-500/40"
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedUserIds.includes(member.user.id)}
-                    onChange={() => toggleUser(member.user.id)}
-                    className="h-4 w-4 accent-indigo-500"
-                  />
-
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium text-slate-200">
-                      {member.user.name}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {member.user.email}
-                    </p>
-                  </div>
-
-                  <span className="text-xs text-slate-500">
-                    {member.role}
-                  </span>
-                </label>
-              ))}
-            </div>
-
-            <p className="mt-3 text-xs text-slate-500">
-              {selectedUserIds.length} member(s) selected
-            </p>
-
-            <button
-              type="button"
-              disabled={
-                assignMembers.isPending ||
-                membersQuery.isLoading ||
-                selectedUserIds.length === 0
-              }
-              onClick={() => assignMembers.mutate()}
-              className="mt-4 rounded-lg bg-indigo-500 px-4 py-2.5 text-sm font-medium hover:bg-indigo-400 disabled:opacity-50"
-            >
-              {assignMembers.isPending
-                ? "Saving..."
-                : "Save assignments"}
-            </button>
-
-            {selectedUserIds.length === 0 && (
-              <p className="mt-2 text-xs text-amber-400">
-                The current backend requires at least one assignee.
-              </p>
-            )}
-          </section>
-
-          {/* Project labels */}
-          <section className="rounded-xl border border-white/10 bg-slate-900 p-6">
-            <h2 className="flex items-center gap-2 text-lg font-semibold">
-              <Tags size={18} />
-              Task labels
-            </h2>
-
-            <p className="mt-2 text-sm text-slate-400">
-              Create project labels and select the ones for this task.
-            </p>
-
-            {labelsQuery.isLoading && (
-              <p className="mt-4 text-sm text-slate-400">
-                Loading labels...
-              </p>
-            )}
-
-            {labelsQuery.isError && (
-              <p className="mt-4 text-sm text-red-400">
-                Unable to load labels.
-              </p>
-            )}
-
-            <div className="mt-4 flex flex-wrap gap-2">
-              {(labelsQuery.data ?? []).map((label) => (
-                <label
-                  key={label.id}
-                  className="flex cursor-pointer items-center gap-2 rounded-lg border border-white/10 bg-slate-950 px-3 py-2"
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedLabelIds.includes(label.id)}
-                    onChange={() => toggleLabel(label.id)}
-                    className="accent-indigo-500"
-                  />
-
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: label.color }}
-                  />
-
-                  <span className="text-sm text-slate-300">
-                    {label.name}
-                  </span>
-                </label>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              disabled={
-                assignLabels.isPending ||
-                labelsQuery.isLoading ||
-                selectedLabelIds.length === 0
-              }
-              onClick={() => assignLabels.mutate()}
-              className="mt-4 rounded-lg bg-indigo-500 px-4 py-2.5 text-sm font-medium hover:bg-indigo-400 disabled:opacity-50"
-            >
-              {assignLabels.isPending ? "Saving..." : "Save labels"}
-            </button>
-
-            {selectedLabelIds.length === 0 && (
-              <p className="mt-2 text-xs text-amber-400">
-                The current backend requires at least one label.
-              </p>
-            )}
-
-            <div className="my-6 border-t border-white/10" />
-
-            <h3 className="text-sm font-semibold">
-              Create a new project label
-            </h3>
-
-            <form onSubmit={handleCreateLabel} className="mt-3 space-y-3">
-              <input
-                required
-                minLength={1}
-                maxLength={40}
-                value={newLabelName}
-                onChange={(event) => setNewLabelName(event.target.value)}
-                placeholder="Label name, e.g. Frontend"
-                className="w-full rounded-lg border border-white/10 bg-slate-950 px-4 py-3 text-sm outline-none focus:border-indigo-500"
-              />
-
-              <div className="flex items-center gap-3">
-                <input
-                  type="color"
-                  value={newLabelColor}
-                  onChange={(event) => setNewLabelColor(event.target.value)}
-                  className="h-10 w-12 cursor-pointer rounded border border-white/10 bg-slate-950"
-                />
-
-                <span className="text-xs text-slate-400">
-                  Choose label color
-                </span>
-              </div>
-
-              <button
-                type="submit"
-                disabled={createLabel.isPending}
-                className="flex items-center gap-2 rounded-lg border border-white/10 px-4 py-2.5 text-sm text-slate-200 hover:bg-white/5 disabled:opacity-50"
-              >
-                <Plus size={15} />
-                {createLabel.isPending ? "Creating..." : "Create label"}
-              </button>
-            </form>
-          </section>
-
-          {/* Comments */}
-          <section className="rounded-xl border border-white/10 bg-slate-900 p-6">
-            <h2 className="flex items-center gap-2 text-lg font-semibold">
-              <MessageSquare size={18} />
-              Comments
-            </h2>
-
-            <form
-              onSubmit={handleComment}
-              className="mt-5"
-            >
-              <textarea
-                required
-                maxLength={5000}
-                rows={3}
-                value={comment}
-                onChange={(event) => setComment(event.target.value)}
-                placeholder="Write a comment..."
-                className="w-full resize-none rounded-lg border border-white/10 bg-slate-950 px-4 py-3 text-sm outline-none focus:border-indigo-500"
-              />
-
-              <button
-                type="submit"
-                disabled={createComment.isPending || !comment.trim()}
-                className="mt-3 rounded-lg bg-indigo-500 px-4 py-2 text-sm font-medium hover:bg-indigo-400 disabled:opacity-60"
-              >
-                {createComment.isPending ? "Posting..." : "Post comment"}
-              </button>
-            </form>
-
-            <div className="mt-6 space-y-4">
-              {commentsQuery.isLoading && (
-                <p className="text-sm text-slate-400">
-                  Loading comments...
-                </p>
-              )}
-
-              {commentsQuery.isError && (
-                <p className="text-sm text-red-400">
-                  Unable to load comments.
-                </p>
-              )}
-
-              {(commentsQuery.data ?? []).map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-lg border border-white/10 bg-slate-950 p-4"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-sm font-medium">
-                      {item.user?.name ?? "User"}
-                    </span>
-
-                    <span className="text-xs text-slate-500">
-                      {new Date(item.createdAt).toLocaleString()}
-                    </span>
-                  </div>
-
-                  <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-300">
-                    {item.content}
-                  </p>
-                </div>
-              ))}
-
-              {!commentsQuery.isLoading &&
-                !commentsQuery.isError &&
-                (commentsQuery.data ?? []).length === 0 && (
-                  <p className="text-sm text-slate-500">
-                    No comments yet.
-                  </p>
-                )}
-            </div>
-          </section>
-        </div>
-
-        {/* Activity history */}
-        <aside className="h-fit rounded-xl border border-white/10 bg-slate-900 p-5">
-          <h2 className="flex items-center gap-2 font-semibold">
-            <History size={18} />
-            Activity history
-          </h2>
-
-          <div className="mt-5 space-y-5">
-            {historyQuery.isLoading && (
-              <p className="text-sm text-slate-400">
-                Loading activity...
-              </p>
-            )}
-
-            {historyQuery.isError && (
-              <p className="text-sm text-red-400">
-                Unable to load activity.
-              </p>
-            )}
-
-            {(historyQuery.data ?? []).map((item) => (
-              <div
-                key={item.id}
-                className="border-l border-white/10 pl-4"
-              >
-                <p className="text-sm text-slate-300">
-                  {item.changedBy?.name ?? "A user"} changed{" "}
-                  <span className="font-medium text-indigo-300">
-                    {item.field}
-                  </span>
-                </p>
-
-                <p className="mt-1 break-words text-xs text-slate-500">
-                  {item.oldValue ?? "Empty"} → {item.newValue ?? "Empty"}
-                </p>
-
-                <p className="mt-2 text-[11px] text-slate-600">
-                  {new Date(item.createdAt).toLocaleString()}
-                </p>
-              </div>
-            ))}
-
-            {!historyQuery.isLoading &&
-              !historyQuery.isError &&
-              (historyQuery.data ?? []).length === 0 && (
-                <p className="text-sm text-slate-500">
-                  No activity recorded yet.
-                </p>
-              )}
-          </div>
-        </aside>
+            Discard
+          </Button>
+        )}
       </div>
-    </div>
+    </form>
+  );
+}
+
+// Status, priority and due date save as soon as they change.
+function Properties({
+  task,
+  path,
+  canEdit,
+}: {
+  task: Task;
+  path: string;
+  canEdit: boolean;
+}) {
+  const update = useAction((change: Partial<Task>) => api.patch(path, change), {
+    success: "Task updated",
+  });
+  const disabled = !canEdit || update.isPending;
+  const savedDate = task.dueDate ? dueDateKey(task.dueDate) : "";
+
+  return (
+    <Panel title="Details">
+      <div className="space-y-4">
+        <Field label="Status">
+          {(field) => (
+            <select
+              {...field}
+              value={task.status}
+              disabled={disabled}
+              onChange={(event) =>
+                update.mutate({ status: event.target.value as Task["status"] })
+              }
+              className="control"
+            >
+              {STATUSES.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+        <Field label="Priority">
+          {(field) => (
+            <select
+              {...field}
+              value={task.priority}
+              disabled={disabled}
+              onChange={(event) =>
+                update.mutate({ priority: event.target.value as Task["priority"] })
+              }
+              className="control"
+            >
+              {PRIORITIES.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+        <Field label="Due date" hint={isOverdue(task) ? "This task is overdue." : undefined}>
+          {(field) => (
+            <input
+              // Saved on blur, since typing a date passes through
+              // incomplete values. The key picks up outside changes.
+              key={savedDate}
+              {...field}
+              type="date"
+              defaultValue={savedDate}
+              disabled={disabled}
+              onBlur={(event) => {
+                const { value, validity } = event.target;
+                if (!validity.badInput && value !== savedDate) {
+                  update.mutate({ dueDate: dueDateToIso(value) });
+                }
+              }}
+              className="control"
+            />
+          )}
+        </Field>
+      </div>
+    </Panel>
+  );
+}
+
+function People({
+  task,
+  path,
+  projectPath,
+  canEdit,
+}: {
+  task: Task;
+  path: string;
+  projectPath: string;
+  canEdit: boolean;
+}) {
+  const people = useAssignablePeople(projectPath);
+  const assigned = task.assignees.map(({ user }) => user);
+  const available = (people.data ?? []).filter(
+    ({ id }) => !assigned.some((user) => user.id === id)
+  );
+
+  const assign = useAction(
+    (users: Person[]) =>
+      api.put(`${path}/assignees`, { userIds: users.map(({ id }) => id) }),
+    { success: "Assignees updated" }
+  );
+
+  return (
+    <Panel title="Assignees">
+      {assigned.length === 0 && <p className="text-sm text-muted">Nobody yet.</p>}
+      <ul className="space-y-1">
+        {assigned.map((user) => (
+          <li key={user.id} className="flex min-h-11 items-center gap-3">
+            <Avatar name={user.name} />
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold">{user.name}</span>
+            {canEdit && (
+              <Button
+                variant="ghost"
+                aria-label={`Unassign ${user.name}`}
+                disabled={assign.isPending}
+                onClick={() => assign.mutate(assigned.filter(({ id }) => id !== user.id))}
+              >
+                Remove
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {canEdit && available.length > 0 && (
+        <select
+          aria-label="Assign someone"
+          value=""
+          disabled={assign.isPending}
+          onChange={(event) => {
+            const person = available.find(({ id }) => id === event.target.value);
+            if (person) assign.mutate([...assigned, person]);
+          }}
+          className="control mt-3"
+        >
+          <option value="">Assign someone…</option>
+          {available.map(({ id, name }) => (
+            <option key={id} value={id}>
+              {name}
+            </option>
+          ))}
+        </select>
+      )}
+    </Panel>
+  );
+}
+
+function Labels({
+  task,
+  path,
+  projectPath,
+  canEdit,
+  canCreate,
+}: {
+  task: Task;
+  path: string;
+  projectPath: string;
+  canEdit: boolean;
+  canCreate: boolean;
+}) {
+  const [name, setName] = useState("");
+  const [color, setColor] = useState("#0f766e");
+
+  const labels = useQuery({
+    queryKey: ["labels", projectPath],
+    queryFn: async () =>
+      (await get<{ labels: Label[] }>(`${projectPath}/tasks/labels`)).labels,
+  });
+
+  const selected = task.labels.map(({ label }) => label.id);
+
+  const assign = useAction((labelIds: string[]) =>
+    api.put(`${path}/labels`, { labelIds })
+  );
+
+  const create = useAction(
+    async () => {
+      const response = await api.post(`${projectPath}/tasks/labels`, { name, color });
+      const label = response.data.data.label as Label;
+      await api.put(`${path}/labels`, { labelIds: [...selected, label.id] });
+    },
+    { success: "Label added", inlineError: true, onSuccess: () => setName("") }
+  );
+
+  function handleCreate(event: FormEvent) {
+    event.preventDefault();
+    create.mutate();
+  }
+
+  return (
+    <Panel title="Labels">
+      <FormError error={labels.error} />
+      {labels.data?.length === 0 && (
+        <p className="text-sm text-muted">This project has no labels yet.</p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {labels.data?.map((label) => {
+          const active = selected.includes(label.id);
+          return (
+            <button
+              key={label.id}
+              type="button"
+              aria-pressed={active}
+              disabled={!canEdit || assign.isPending}
+              onClick={() =>
+                assign.mutate(
+                  active
+                    ? selected.filter((id) => id !== label.id)
+                    : [...selected, label.id]
+                )
+              }
+              className={`inline-flex min-h-9 max-w-full items-center gap-2 rounded-full border px-3 text-xs font-semibold transition-colors duration-150 ${
+                active
+                  ? "border-brand bg-brand-soft text-brand-ink"
+                  : "border-line text-muted enabled:hover:border-control enabled:hover:text-ink"
+              }`}
+            >
+              <span
+                aria-hidden
+                className="size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: label.color }}
+              />
+              <span className="truncate">{label.name}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {canCreate && (
+        <details className="mt-4">
+          <summary className="min-h-8 text-sm font-semibold text-brand-ink">
+            New label
+          </summary>
+          <form onSubmit={handleCreate} className="mt-2 space-y-3">
+            <div className="flex gap-2">
+              <input
+                type="color"
+                aria-label="Label color"
+                value={color}
+                onChange={(event) => setColor(event.target.value)}
+                className="control w-12 shrink-0 cursor-pointer p-1"
+              />
+              <input
+                aria-label="Label name"
+                placeholder="Label name"
+                required
+                maxLength={40}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                className="control"
+              />
+              <Button type="submit" variant="secondary" loading={create.isPending}>
+                Add
+              </Button>
+            </div>
+            <FormError error={create.error} />
+          </form>
+        </details>
+      )}
+    </Panel>
+  );
+}
+
+function History({ path }: { path: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const history = useQuery({
+    queryKey: ["history", path],
+    queryFn: async () => (await get<{ history: HistoryItem[] }>(`${path}/history`)).history,
+  });
+  const items = history.data ?? [];
+
+  return (
+    <Panel title="History">
+      <FormError error={history.error} />
+      <ol className="space-y-4">
+        {(expanded ? items : items.slice(0, 5)).map((item) => (
+          <li key={item.id} className="text-sm">
+            <p className="break-words">
+              <span className="font-semibold">{item.changedBy.name}</span>{" "}
+              {describeChange(item)}
+            </p>
+            <time
+              dateTime={item.createdAt}
+              title={new Date(item.createdAt).toLocaleString()}
+              className="text-xs text-muted"
+            >
+              {timeAgo(item.createdAt)}
+            </time>
+          </li>
+        ))}
+      </ol>
+      {items.length > 5 && (
+        <Button variant="ghost" className="mt-3 -ml-4" onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show less" : `Show all ${items.length}`}
+        </Button>
+      )}
+    </Panel>
   );
 }

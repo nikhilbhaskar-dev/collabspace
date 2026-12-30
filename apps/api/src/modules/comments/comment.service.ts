@@ -1,13 +1,9 @@
-
 import { prisma } from "../../config/prisma.js";
+import { httpError } from "../../lib/errors.js";
 import type {
   CreateCommentInput,
   UpdateCommentInput,
 } from "./comment.validation.js";
-
-function httpError(message: string, statusCode: number) {
-  return Object.assign(new Error(message), { statusCode });
-}
 
 async function ensureTask(
   workspaceId: string,
@@ -171,17 +167,19 @@ export async function updateComment(
     throw httpError("You can only edit your own comments", 403);
   }
 
-  const mentionUserIds = await validateMentions(
-    workspaceId,
-    input.mentionUserIds ?? []
-  );
+  // Leave existing mentions alone when the client does not send any.
+  const mentionUserIds = input.mentionUserIds
+    ? await validateMentions(workspaceId, input.mentionUserIds)
+    : null;
 
   return prisma.$transaction(async (tx) => {
-    await tx.commentMention.deleteMany({
-      where: { commentId },
-    });
+    if (mentionUserIds) {
+      await tx.commentMention.deleteMany({
+        where: { commentId },
+      });
+    }
 
-    if (mentionUserIds.length > 0) {
+    if (mentionUserIds && mentionUserIds.length > 0) {
       await tx.commentMention.createMany({
         data: mentionUserIds.map((mentionedUserId) => ({
           commentId,

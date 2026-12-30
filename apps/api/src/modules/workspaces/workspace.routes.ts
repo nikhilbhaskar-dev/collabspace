@@ -1,6 +1,6 @@
-
 import { Router } from "express";
 
+import { validateIdParams } from "../../middleware/params.middleware.js";
 import { requireAuth } from "../auth/auth.middleware.js";
 import { validate } from "../../middleware/validate.middleware.js";
 
@@ -17,6 +17,8 @@ import { requireWorkspaceRole } from "./workspace.middleware.js";
 import * as controller from "./workspace.controller.js";
 
 const router = Router();
+
+validateIdParams(router, ["workspaceId", "memberId", "invitationId"]);
 
 // All workspace routes require authentication.
 router.use(requireAuth);
@@ -76,7 +78,19 @@ router.delete(
   controller.removeMember
 );
 
+router.post(
+  "/:workspaceId/leave",
+  requireWorkspaceRole(["ADMIN", "MEMBER", "VIEWER", "OWNER"]),
+  controller.leave
+);
+
 // Invitations.
+router.get(
+  "/:workspaceId/invitations",
+  requireWorkspaceRole(["OWNER", "ADMIN"]),
+  controller.invitations
+);
+
 router.post(
   "/:workspaceId/invitations",
   requireWorkspaceRole(["OWNER", "ADMIN"]),

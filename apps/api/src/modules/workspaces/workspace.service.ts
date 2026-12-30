@@ -1,12 +1,8 @@
-
 import { createHash, randomBytes } from "node:crypto";
 import { prisma } from "../../config/prisma.js";
+import { httpError, isUniqueViolation } from "../../lib/errors.js";
 
 const INVITATION_DURATION = 7 * 24 * 60 * 60 * 1000;
-
-function httpError(message: string, statusCode: number) {
-  return Object.assign(new Error(message), { statusCode });
-}
 
 function hashToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
@@ -42,13 +38,14 @@ export async function createWorkspace(
 }
 
 export async function getUserWorkspaces(userId: string) {
-  return prisma.workspace.findMany({
+  const workspaces = await prisma.workspace.findMany({
     where: {
       members: {
         some: { userId },
       },
     },
     include: {
+      members: { where: { userId }, select: { role: true } },
       _count: {
         select: {
           members: true,
@@ -58,6 +55,12 @@ export async function getUserWorkspaces(userId: string) {
     },
     orderBy: { createdAt: "desc" },
   });
+
+  // Expose the caller's own role so the UI can hide forbidden actions.
+  return workspaces.map(({ members, ...workspace }) => ({
+    ...workspace,
+    role: members[0]!.role,
+  }));
 }
 
 export async function getWorkspace(workspaceId: string) {
@@ -152,9 +155,27 @@ export async function updateMemberRole(
     throw httpError("Admins cannot promote members to admin", 403);
   }
 
-  return prisma.workspaceMember.update({
-    where: { id: memberId },
-    data: { role },
+  if (actorRole === "ADMIN" && member.role === "ADMIN") {
+    throw httpError("Admins cannot change other admins", 403);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    // Keep project access in step with the workspace role.
+    if ((role === "VIEWER") !== (member.role === "VIEWER")) {
+      await tx.projectMember.updateMany({
+        where: {
+          userId: member.userId,
+          project: { workspaceId },
+          role: role === "VIEWER" ? "MEMBER" : "VIEWER",
+        },
+        data: { role: role === "VIEWER" ? "VIEWER" : "MEMBER" },
+      });
+    }
+
+    return tx.workspaceMember.update({
+      where: { id: memberId },
+      data: { role },
+    });
   });
 }
 
@@ -184,9 +205,42 @@ export async function removeMember(
     throw httpError("Use a leave-workspace action to leave", 400);
   }
 
-  await prisma.workspaceMember.delete({
-    where: { id: memberId },
+  await detachMember(workspaceId, member);
+}
+
+export async function leaveWorkspace(workspaceId: string, userId: string) {
+  const member = await prisma.workspaceMember.findUnique({
+    where: { workspaceId_userId: { workspaceId, userId } },
   });
+
+  if (!member) {
+    throw httpError("Workspace member not found", 404);
+  }
+
+  if (member.role === "OWNER") {
+    throw httpError("The owner cannot leave. Delete the workspace instead", 403);
+  }
+
+  await detachMember(workspaceId, member);
+}
+
+// Also removes project access and task assignments, so nothing is
+// silently restored if the person is invited again later.
+async function detachMember(
+  workspaceId: string,
+  member: { id: string; userId: string }
+) {
+  const { id, userId } = member;
+
+  await prisma.$transaction([
+    prisma.taskAssignee.deleteMany({
+      where: { userId, task: { project: { workspaceId } } },
+    }),
+    prisma.projectMember.deleteMany({
+      where: { userId, project: { workspaceId } },
+    }),
+    prisma.workspaceMember.delete({ where: { id } }),
+  ]);
 }
 
 // --------------------------------------------------
@@ -251,11 +305,25 @@ export async function createInvitation(
     },
   });
 
+  const { tokenHash: _tokenHash, ...safeInvitation } = invitation;
+
   // Return the raw token once so it can be shared.
   return {
-    invitation,
+    invitation: safeInvitation,
     token,
   };
+}
+
+export async function listPendingInvitations(workspaceId: string) {
+  return prisma.invitation.findMany({
+    where: {
+      workspaceId,
+      status: "PENDING",
+      expiresAt: { gt: new Date() },
+    },
+    omit: { tokenHash: true },
+    orderBy: { createdAt: "desc" },
+  });
 }
 
 // --------------------------------------------------
@@ -302,6 +370,16 @@ export async function acceptInvitation(
         "This invitation belongs to a different email address",
         403
       );
+    }
+
+    const existingMember = await tx.workspaceMember.findUnique({
+      where: {
+        workspaceId_userId: { workspaceId: invitation.workspaceId, userId },
+      },
+    });
+
+    if (existingMember) {
+      throw httpError("You are already a member of this workspace", 409);
     }
 
     // Add user to workspace.
@@ -352,6 +430,12 @@ export async function acceptInvitation(
       workspaceId: invitation.workspaceId,
       role: invitation.role,
     };
+  }).catch((error: unknown) => {
+    // Two simultaneous accepts: the second one loses the race.
+    if (isUniqueViolation(error)) {
+      throw httpError("You are already a member of this workspace", 409);
+    }
+    throw error;
   });
 }
 
@@ -378,5 +462,6 @@ export async function revokeInvitation(
   return prisma.invitation.update({
     where: { id: invitationId },
     data: { status: "REVOKED" },
+    omit: { tokenHash: true },
   });
 }

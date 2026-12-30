@@ -1,119 +1,70 @@
-
 import { useState, type FormEvent } from "react";
-import { useMutation } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { CheckCircle2, TicketCheck } from "lucide-react";
 
 import { api } from "../api/client";
-
-interface AcceptInvitationResponse {
-  workspaceId: string;
-  role: string;
-}
+import { Button, Field, FormError, PageHeader, Panel } from "../components/ui";
+import { useAuth } from "../context/AuthContext";
+import { useAction, usePageTitle } from "../lib/hooks";
 
 export default function AcceptInvitationPage() {
+  usePageTitle("Join a workspace");
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const [token, setToken] = useState(searchParams.get("token") ?? "");
 
-  const [token, setToken] = useState(
-    searchParams.get("token") ?? ""
+  const accept = useAction(
+    async () => {
+      const response = await api.post("/workspaces/invitations/accept", {
+        token: token.trim(),
+      });
+      return response.data.data as { workspaceId: string };
+    },
+    {
+      success: "Welcome to the workspace",
+      inlineError: true,
+      onSuccess: ({ workspaceId }) =>
+        navigate(`/projects?workspaceId=${workspaceId}`, { replace: true }),
+    }
   );
 
-  const [error, setError] = useState("");
-
-  const acceptInvitation = useMutation({
-    mutationFn: async () => {
-      const response = await api.post(
-        "/workspaces/invitations/accept",
-        { token: token.trim() }
-      );
-
-      return response.data.data as AcceptInvitationResponse;
-    },
-
-    onSuccess: (result) => {
-      navigate(`/projects?workspaceId=${result.workspaceId}`);
-    },
-
-    onError: (err: any) => {
-      setError(
-        err.response?.data?.message ??
-          "Unable to accept this invitation. Please check your token."
-      );
-    },
-  });
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  function handleSubmit(event: FormEvent) {
     event.preventDefault();
-
-    if (!token.trim()) {
-      setError("Please enter your invitation token.");
-      return;
-    }
-
-    setError("");
-    acceptInvitation.mutate();
+    accept.mutate();
   }
 
   return (
-    <div className="mx-auto flex min-h-[70vh] max-w-xl items-center justify-center">
-      <div className="w-full rounded-2xl border border-white/10 bg-slate-900 p-7 sm:p-9">
-        <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-300">
-          <TicketCheck size={27} />
-        </div>
-
-        <h1 className="mt-6 text-2xl font-semibold">
-          Accept workspace invitation
-        </h1>
-
-        <p className="mt-3 text-sm leading-6 text-slate-400">
-          Enter the invitation token shared with you to join the
-          workspace. Make sure you're signed in using the email
-          address that received the invitation.
-        </p>
-
-        <form onSubmit={handleSubmit} className="mt-7 space-y-4">
-          <div>
-            <label className="mb-2 block text-sm text-slate-300">
-              Invitation token
-            </label>
-
-            <textarea
-              required
-              rows={4}
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              placeholder="Paste your invitation token here..."
-              className="w-full resize-none rounded-lg border border-white/10 bg-slate-950 px-4 py-3 font-mono text-xs leading-6 text-slate-200 outline-none focus:border-indigo-500"
-            />
-          </div>
-
-          {error && (
-            <p className="rounded-lg border border-red-500/20 bg-red-500/5 p-3 text-sm text-red-400">
-              {error}
-            </p>
-          )}
-
-          <button
-            type="submit"
-            disabled={acceptInvitation.isPending || !token.trim()}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-500 px-5 py-3 text-sm font-medium hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <CheckCircle2 size={17} />
-            {acceptInvitation.isPending
-              ? "Accepting invitation..."
-              : "Accept invitation"}
-          </button>
+    <div className="mx-auto max-w-lg">
+      <PageHeader
+        title="Join a workspace"
+        description={
+          <>
+            You're signed in as <strong className="text-ink">{user!.email}</strong>.
+            The invitation has to be for this address.
+          </>
+        }
+      />
+      <Panel className="mt-6">
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <Field label="Invitation token" hint="Filled in for you when you open an invitation link.">
+            {(field) => (
+              <input
+                {...field}
+                required
+                autoComplete="off"
+                spellCheck={false}
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+                className="control"
+              />
+            )}
+          </Field>
+          <FormError error={accept.error} />
+          <Button type="submit" loading={accept.isPending} className="w-full">
+            Join workspace
+          </Button>
         </form>
-
-        <button
-          type="button"
-          onClick={() => navigate("/workspaces")}
-          className="mt-4 w-full rounded-lg border border-white/10 px-4 py-3 text-sm text-slate-300 hover:bg-white/5"
-        >
-          Back to workspaces
-        </button>
-      </div>
+      </Panel>
     </div>
   );
 }

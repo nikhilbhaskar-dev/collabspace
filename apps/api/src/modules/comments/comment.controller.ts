@@ -1,4 +1,3 @@
-
 import type { RequestHandler } from "express";
 import * as commentService from "./comment.service.js";
 

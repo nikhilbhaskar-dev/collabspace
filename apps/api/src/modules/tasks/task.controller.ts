@@ -1,6 +1,7 @@
-
 import type { RequestHandler } from "express";
+import { httpError } from "../../lib/errors.js";
 import * as taskService from "./task.service.js";
+import { listTasksSchema } from "./task.validation.js";
 
 function routeIds(req: Parameters<RequestHandler>[0]) {
   return {
@@ -35,25 +36,16 @@ export const list: RequestHandler = async (req, res, next) => {
   try {
     const { workspaceId, projectId } = routeIds(req);
 
+    const filters = listTasksSchema.safeParse(req.query);
+
+    if (!filters.success) {
+      throw httpError("Invalid task filters", 400);
+    }
+
     const result = await taskService.getTasks(
       workspaceId,
       projectId,
-      {
-        status: req.query.status as
-          | "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "DONE" | undefined,
-        priority: req.query.priority as
-          | "LOW" | "MEDIUM" | "HIGH" | "URGENT" | undefined,
-        assigneeId: req.query.assigneeId as string | undefined,
-        search: req.query.search as string | undefined,
-        page: Math.max(1, Number(req.query.page) || 1),
-        limit: Math.min(100, Math.max(1, Number(req.query.limit) || 20)),
-        sortBy: (["createdAt", "dueDate", "priority", "number"].includes(
-          String(req.query.sortBy)
-        )
-          ? String(req.query.sortBy)
-          : "createdAt") as "createdAt" | "dueDate" | "priority" | "number",
-        order: req.query.order === "asc" ? "asc" : "desc",
-      }
+      filters.data
     );
 
     res.json({
@@ -130,6 +122,7 @@ export const assignUsers: RequestHandler = async (req, res, next) => {
       ids.workspaceId,
       ids.projectId,
       ids.taskId,
+      res.locals.authUser.id,
       req.body.userIds
     );
 

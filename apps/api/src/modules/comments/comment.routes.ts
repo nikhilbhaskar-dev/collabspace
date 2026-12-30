@@ -1,6 +1,6 @@
-
 import { Router } from "express";
 
+import { validateIdParams } from "../../middleware/params.middleware.js";
 import { requireAuth } from "../auth/auth.middleware.js";
 import { requireWorkspaceRole } from "../workspaces/workspace.middleware.js";
 import { requireProjectRole } from "../projects/project.middleware.js";
@@ -14,6 +14,8 @@ import {
 import * as controller from "./comment.controller.js";
 
 const router = Router({ mergeParams: true });
+
+validateIdParams(router, ["commentId"]);
 
 router.use(requireAuth);
 router.use(
