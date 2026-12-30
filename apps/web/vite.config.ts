@@ -10,6 +10,8 @@ export default defineConfig({
   ],
 
   server: {
-    port: 5173
+    port: 5173,
+    // Mirrors the /api rewrite in vercel.json.
+    proxy: { "/api": "http://localhost:3000" }
   }
 });

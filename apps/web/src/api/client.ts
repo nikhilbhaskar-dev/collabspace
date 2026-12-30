@@ -1,8 +1,9 @@
 import axios, { isAxiosError } from "axios";
 
+// Always our own origin, so the session cookie is first-party. The request is
+// forwarded to the API by vercel.json in production and vite.config.ts in dev.
 export const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || "http://localhost:3000/api/v1",
-  withCredentials: true,
+  baseURL: "/api/v1",
   headers: {
     "Content-Type": "application/json",
   },
